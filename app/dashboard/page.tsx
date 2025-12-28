@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import type { User } from "@supabase/supabase-js";
 
@@ -28,13 +29,17 @@ export default function DashboardPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState("");
-  
+
   // Voice input/output state
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [speechRecognitionSupported, setSpeechRecognitionSupported] = useState(false);
+  const [speechRecognitionSupported, setSpeechRecognitionSupported] =
+    useState(false);
   const recognitionRef = useRef<any>(null);
   const synthesisRef = useRef<SpeechSynthesis | null>(null);
+
+  // Character mode state
+  const [mode, setMode] = useState<"idle" | "thinking" | "speaking">("idle");
 
   useEffect(() => {
     const supabase = createClient();
@@ -65,29 +70,31 @@ export default function DashboardPage() {
   // Check browser support for speech APIs
   useEffect(() => {
     // Check SpeechRecognition support
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
       setSpeechRecognitionSupported(true);
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = false;
       recognition.lang = "en-US";
-      
+
       recognition.onresult = (event: any) => {
         const transcript = event.results[0][0].transcript;
         setIngredients((prev) => prev + (prev ? " " : "") + transcript);
         setListening(false);
       };
-      
+
       recognition.onerror = (event: any) => {
         console.error("Speech recognition error:", event.error);
         setListening(false);
       };
-      
+
       recognition.onend = () => {
         setListening(false);
       };
-      
+
       recognitionRef.current = recognition;
     }
 
@@ -221,45 +228,31 @@ export default function DashboardPage() {
     }
   };
 
-  const speakText = (text: string) => {
-    if (!synthesisRef.current) return;
+  const shortenForSpeech = (text: string) =>
+    text.split("\n").slice(0, 5).join(". ");
 
-    // Cancel any ongoing speech
-    synthesisRef.current.cancel();
+  const speakText = async (text: string) => {
+    setMode("speaking");
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "en-US";
+    const res = await fetch("/api/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
 
-    // Try to find en-US voice (voices may need to be loaded)
-    const voices = synthesisRef.current.getVoices();
-    if (voices.length > 0) {
-      const enUSVoice = voices.find(
-        (voice) => voice.lang.startsWith("en-US") || voice.lang.startsWith("en")
-      );
-      if (enUSVoice) {
-        utterance.voice = enUSVoice;
-      }
-    }
+    const audioBlob = await res.blob();
+    const audioUrl = URL.createObjectURL(audioBlob);
 
-    utterance.onstart = () => {
-      setSpeaking(true);
-    };
-
-    utterance.onend = () => {
-      setSpeaking(false);
-    };
-
-    utterance.onerror = () => {
-      setSpeaking(false);
-    };
-
-    synthesisRef.current.speak(utterance);
+    const audio = new Audio(audioUrl);
+    audio.onended = () => setMode("idle");
+    audio.play();
   };
 
   const handleStopSpeaking = () => {
     if (synthesisRef.current) {
       synthesisRef.current.cancel();
       setSpeaking(false);
+      setMode("idle");
     }
   };
 
@@ -269,6 +262,7 @@ export default function DashboardPage() {
       return;
     }
 
+    setMode("thinking");
     setAnalyzing(true);
     setAnalysisError("");
     setAnalysisResult(null);
@@ -287,6 +281,7 @@ export default function DashboardPage() {
       if (!response.ok) {
         setAnalysisError("Something went wrong");
         setAnalyzing(false);
+        setMode("idle");
         return;
       }
 
@@ -296,10 +291,13 @@ export default function DashboardPage() {
       // Speak the response
       if (data.text && synthesisRef.current) {
         speakText(data.text);
+      } else {
+        setMode("idle");
       }
     } catch {
       setAnalysisError("Something went wrong");
       setAnalyzing(false);
+      setMode("idle");
     }
   };
 
@@ -332,6 +330,34 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Character Image */}
+      <div className="flex flex-col items-center justify-center py-8">
+        <div
+          className={`relative rounded-full ${
+            mode === "idle"
+              ? "animate-float"
+              : mode === "speaking"
+              ? "animate-pulse-glow"
+              : ""
+          }`}
+        >
+          <Image
+            src="/character/assistant.png"
+            alt="Assistant"
+            width={200}
+            height={200}
+            className="object-contain"
+            priority
+          />
+        </div>
+        {mode === "thinking" && (
+          <p className="mt-2 text-xs text-gray-500">Thinking...</p>
+        )}
+        {mode === "speaking" && (
+          <p className="mt-2 text-xs text-gray-500">Speaking...</p>
+        )}
+      </div>
+
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-3xl space-y-6">
           {/* Ingredient Analysis Section */}
@@ -359,7 +385,9 @@ export default function DashboardPage() {
                     {speechRecognitionSupported && (
                       <button
                         type="button"
-                        onClick={listening ? handleStopListening : handleStartListening}
+                        onClick={
+                          listening ? handleStopListening : handleStartListening
+                        }
                         className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                           listening
                             ? "bg-red-100 text-red-700 hover:bg-red-200 animate-pulse"
