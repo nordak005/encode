@@ -1,36 +1,169 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Image Processing App
 
-## Getting Started
+A full-stack web application built with Next.js 14 (App Router), TypeScript, Tailwind CSS, Prisma, and SQLite. Features authentication, image upload, and image processing API.
 
-First, run the development server:
+## Features
+
+- **Authentication**: Email/password signup and login with JWT-based sessions
+- **Database**: SQLite with Prisma ORM
+- **Image Upload**: Upload and preview images from the dashboard
+- **Image Processing API**: Dummy API endpoint that returns processing results
+- **Protected Routes**: Middleware-based route protection
+- **Clean UI**: Modern, minimal interface with Tailwind CSS
+
+## Tech Stack
+
+- **Framework**: Next.js 14 (App Router)
+- **Language**: TypeScript
+- **Styling**: Tailwind CSS
+- **Database**: SQLite
+- **ORM**: Prisma
+- **Authentication**: JWT with httpOnly cookies
+- **Password Hashing**: bcryptjs
+
+## Setup Instructions
+
+### 1. Install Dependencies
+
+```bash
+npm install
+```
+
+### 2. Environment Variables
+
+Create a `.env` file in the root directory:
+
+```env
+# Database
+DATABASE_URL="file:./dev.db"
+
+# JWT Secret (generate a random string for production)
+JWT_SECRET="your-super-secret-jwt-key-change-this-in-production"
+```
+
+**Important**: For production, generate a strong random secret for `JWT_SECRET`. You can use:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### 3. Database Setup
+
+Generate Prisma Client and run migrations:
+
+```bash
+# Generate Prisma Client
+npm run prisma:generate
+
+# Run database migrations
+npm run prisma:migrate
+```
+
+This will create the SQLite database file (`dev.db`) and set up the User table.
+
+### 4. Run Development Server
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Project Structure
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+encode/
+├── app/
+│   ├── api/
+│   │   ├── login/route.ts          # Login API endpoint
+│   │   ├── logout/route.ts         # Logout API endpoint
+│   │   ├── me/route.ts              # Get current user endpoint
+│   │   ├── process-image/route.ts  # Image processing API
+│   │   └── signup/route.ts          # Signup API endpoint
+│   ├── dashboard/
+│   │   └── page.tsx                 # Protected dashboard page
+│   ├── login/
+│   │   └── page.tsx                 # Login page
+│   ├── signup/
+│   │   └── page.tsx                 # Signup page
+│   ├── layout.tsx                   # Root layout
+│   └── page.tsx                     # Home page (redirects)
+├── lib/
+│   ├── auth.ts                      # Authentication utilities
+│   └── prisma.ts                    # Prisma client instance
+├── prisma/
+│   └── schema.prisma                # Database schema
+├── middleware.ts                    # Route protection middleware
+└── package.json
+```
 
-## Learn More
+## API Endpoints
 
-To learn more about Next.js, take a look at the following resources:
+### Authentication
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `POST /api/signup` - Create a new user account
+  - Body: `{ "email": "user@example.com", "password": "password123" }`
+- `POST /api/login` - Login with email and password
+  - Body: `{ "email": "user@example.com", "password": "password123" }`
+- `POST /api/logout` - Logout current user
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- `GET /api/me` - Get current authenticated user
 
-## Deploy on Vercel
+### Image Processing
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `POST /api/process-image` - Process uploaded image (requires authentication)
+  - Body: `FormData` with `image` field
+  - Returns: `{ "labels": ["cat", "animal"], "confidence": 0.92, ... }`
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Database Schema
+
+```prisma
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  createdAt DateTime @default(now())
+}
+```
+
+## Usage
+
+1. **Sign Up**: Navigate to `/signup` and create a new account
+2. **Login**: Use `/login` to sign in with your credentials
+3. **Dashboard**: After logging in, you'll be redirected to `/dashboard`
+4. **Upload Image**: Select an image file (max 10MB) and click "Process Image"
+5. **View Results**: See the processing results displayed on the dashboard
+
+## Development
+
+### Prisma Commands
+
+```bash
+# Generate Prisma Client
+npm run prisma:generate
+
+# Run migrations
+npm run prisma:migrate
+
+# Open Prisma Studio (database GUI)
+npm run prisma:studio
+```
+
+### Build for Production
+
+```bash
+npm run build
+npm start
+```
+
+## Security Notes
+
+- Passwords are hashed using bcryptjs (10 rounds)
+- JWT tokens are stored in httpOnly cookies
+- Protected routes are enforced via middleware
+- File uploads are validated for type and size
+- CORS and security headers should be configured for production
+
+## License
+
+MIT
