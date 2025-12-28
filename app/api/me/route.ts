@@ -1,11 +1,19 @@
+import { createClient } from "@/lib/supabase/server";
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
 
 export async function GET() {
-  const user = await getCurrentUser();
+  const supabase = await createClient();
+  
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (error || !user) {
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401 }
+    );
   }
 
   return NextResponse.json({ user }, { status: 200 });

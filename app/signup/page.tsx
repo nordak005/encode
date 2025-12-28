@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { createClient } from "@/lib/supabase/client";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -17,25 +18,26 @@ export default function SignupPage() {
     setLoading(true);
 
     try {
-      const response = await fetch("/api/signup", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, password }),
+      const supabase = createClient();
+      
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
       });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.error || "Signup failed");
+      if (error) {
+        setError(error.message);
         setLoading(false);
         return;
       }
 
-      router.push("/dashboard");
-      router.refresh();
+      if (data.user) {
+        // Redirect to dashboard
+        router.push("/dashboard");
+        router.refresh();
+      }
     } catch (err) {
+      console.error(err);
       setError("An error occurred. Please try again.");
       setLoading(false);
     }

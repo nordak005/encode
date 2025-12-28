@@ -1,14 +1,14 @@
 # Image Processing App
 
-A full-stack web application built with Next.js 14 (App Router), TypeScript, Tailwind CSS, Prisma, and MongoDB. Features authentication, image upload, and image processing API.
+A full-stack web application built with Next.js 14 (App Router), TypeScript, Tailwind CSS, and Supabase. Features authentication, image upload, and image processing API.
 
 ## Features
 
-- **Authentication**: Email/password signup and login with JWT-based sessions
-- **Database**: MongoDB with Prisma ORM
+- **Authentication**: Email/password signup and login with Supabase Auth
+- **Database**: Supabase (PostgreSQL)
 - **Image Upload**: Upload and preview images from the dashboard
 - **Image Processing API**: Dummy API endpoint that returns processing results
-- **Protected Routes**: Middleware-based route protection
+- **Protected Routes**: Middleware-based route protection with Supabase sessions
 - **Clean UI**: Modern, minimal interface with Tailwind CSS
 
 ## Tech Stack
@@ -16,10 +16,8 @@ A full-stack web application built with Next.js 14 (App Router), TypeScript, Tai
 - **Framework**: Next.js 14 (App Router)
 - **Language**: TypeScript
 - **Styling**: Tailwind CSS
-- **Database**: MongoDB
-- **ORM**: Prisma
-- **Authentication**: JWT with httpOnly cookies
-- **Password Hashing**: bcryptjs
+- **Authentication**: Supabase Auth
+- **Database**: Supabase (PostgreSQL)
 
 ## Setup Instructions
 
@@ -29,52 +27,29 @@ A full-stack web application built with Next.js 14 (App Router), TypeScript, Tai
 npm install
 ```
 
-### 2. Environment Variables
+### 2. Create a Supabase Project
 
-Create a `.env` file in the root directory:
+1. Go to [https://supabase.com](https://supabase.com) and sign up/login
+2. Create a new project
+3. Wait for the project to be set up (takes a few minutes)
+
+### 3. Environment Variables
+
+Create a `.env.local` file in the root directory:
 
 ```env
-# Database - MongoDB Connection String
-# For local MongoDB: mongodb://localhost:27017/encode
-# For MongoDB Atlas: mongodb+srv://username:password@cluster.mongodb.net/database?retryWrites=true&w=majority
-DATABASE_URL="mongodb://localhost:27017/encode"
-
-# JWT Secret (generate a random string for production)
-JWT_SECRET="your-super-secret-jwt-key-change-this-in-production"
+# Supabase Configuration
+# Get these from your Supabase project settings: https://app.supabase.com/project/_/settings/api
+NEXT_PUBLIC_SUPABASE_URL="https://your-project.supabase.co"
+NEXT_PUBLIC_SUPABASE_ANON_KEY="your-anon-key"
 ```
 
-**Important**: For production, generate a strong random secret for `JWT_SECRET`. You can use:
+**How to get your Supabase credentials:**
 
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
-
-### 3. Database Setup
-
-**Prerequisites**: Make sure MongoDB is installed and running on your system, or use MongoDB Atlas (cloud).
-
-**For Local MongoDB**:
-
-- Install MongoDB: https://www.mongodb.com/try/download/community
-- Start MongoDB service: `mongod` (or use your system's service manager)
-
-**For MongoDB Atlas** (Cloud):
-
-- Sign up at https://www.mongodb.com/cloud/atlas
-- Create a cluster and get your connection string
-- Update `DATABASE_URL` in `.env` with your Atlas connection string
-
-Generate Prisma Client and push schema to database:
-
-```bash
-# Generate Prisma Client
-npm run prisma:generate
-
-# Push schema to MongoDB (creates collections)
-npm run prisma:push
-```
-
-This will create the `users` collection in your MongoDB database.
+1. Go to your Supabase project dashboard
+2. Click on **Settings** (gear icon) → **API**
+3. Copy the **Project URL** and paste it as `NEXT_PUBLIC_SUPABASE_URL`
+4. Copy the **anon/public** key and paste it as `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 
 ### 4. Run Development Server
 
@@ -90,11 +65,9 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 encode/
 ├── app/
 │   ├── api/
-│   │   ├── login/route.ts          # Login API endpoint
 │   │   ├── logout/route.ts         # Logout API endpoint
 │   │   ├── me/route.ts              # Get current user endpoint
-│   │   ├── process-image/route.ts  # Image processing API
-│   │   └── signup/route.ts          # Signup API endpoint
+│   │   └── process-image/route.ts  # Image processing API
 │   ├── dashboard/
 │   │   └── page.tsx                 # Protected dashboard page
 │   ├── login/
@@ -104,10 +77,10 @@ encode/
 │   ├── layout.tsx                   # Root layout
 │   └── page.tsx                     # Home page (redirects)
 ├── lib/
-│   ├── auth.ts                      # Authentication utilities
-│   └── prisma.ts                    # Prisma client instance
-├── prisma/
-│   └── schema.prisma                # Database schema
+│   └── supabase/
+│       ├── client.ts                # Browser Supabase client
+│       ├── server.ts                # Server Supabase client
+│       └── middleware.ts            # Middleware helper
 ├── middleware.ts                    # Route protection middleware
 └── package.json
 ```
@@ -116,10 +89,6 @@ encode/
 
 ### Authentication
 
-- `POST /api/signup` - Create a new user account
-  - Body: `{ "email": "user@example.com", "password": "password123" }`
-- `POST /api/login` - Login with email and password
-  - Body: `{ "email": "user@example.com", "password": "password123" }`
 - `POST /api/logout` - Logout current user
 
 - `GET /api/me` - Get current authenticated user
@@ -130,18 +99,21 @@ encode/
   - Body: `FormData` with `image` field
   - Returns: `{ "labels": ["cat", "animal"], "confidence": 0.92, ... }`
 
-## Database Schema
+## Authentication Flow
 
-```prisma
-model User {
-  id        String   @id @default(auto()) @map("_id") @db.ObjectId
-  email     String   @unique
-  password  String
-  createdAt DateTime @default(now())
+1. **Sign Up**: Users can create an account at `/signup`
 
-  @@map("users")
-}
-```
+   - Supabase handles password hashing and user creation
+   - Email confirmation can be enabled in Supabase dashboard
+
+2. **Login**: Users sign in at `/login`
+
+   - Supabase manages session tokens and cookies
+   - Sessions are automatically refreshed
+
+3. **Protected Routes**: Middleware checks for valid Supabase session
+   - Unauthenticated users are redirected to `/login`
+   - Authenticated users accessing `/login` or `/signup` are redirected to `/dashboard`
 
 ## Usage
 
@@ -153,19 +125,6 @@ model User {
 
 ## Development
 
-### Prisma Commands
-
-```bash
-# Generate Prisma Client
-npm run prisma:generate
-
-# Push schema changes to MongoDB (MongoDB doesn't use migrations)
-npm run prisma:push
-
-# Open Prisma Studio (database GUI)
-npm run prisma:studio
-```
-
 ### Build for Production
 
 ```bash
@@ -173,13 +132,25 @@ npm run build
 npm start
 ```
 
+## Supabase Features Used
+
+- **Authentication**: Email/password authentication
+- **Session Management**: Automatic session handling with httpOnly cookies
+- **User Management**: Built-in user profiles and metadata
+
 ## Security Notes
 
-- Passwords are hashed using bcryptjs (10 rounds)
-- JWT tokens are stored in httpOnly cookies
+- Supabase handles all password hashing and encryption
+- Sessions are managed securely with httpOnly cookies
 - Protected routes are enforced via middleware
 - File uploads are validated for type and size
 - CORS and security headers should be configured for production
+
+## Additional Resources
+
+- [Supabase Documentation](https://supabase.com/docs)
+- [Next.js Documentation](https://nextjs.org/docs)
+- [Supabase Auth Guide](https://supabase.com/docs/guides/auth)
 
 ## License
 
