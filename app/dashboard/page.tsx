@@ -23,9 +23,15 @@ export default function DashboardPage() {
   const [error, setError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Ingredient analysis state
+  const [ingredients, setIngredients] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<string | null>(null);
+  const [analysisError, setAnalysisError] = useState("");
+
   useEffect(() => {
     const supabase = createClient();
-    
+
     // Check if user is authenticated
     supabase.auth.getUser().then(({ data: { user }, error }) => {
       if (error || !user) {
@@ -102,7 +108,7 @@ export default function DashboardPage() {
 
       setResult(data);
       setProcessing(false);
-    } catch (err) {
+    } catch {
       setError("An error occurred. Please try again.");
       setProcessing(false);
     }
@@ -126,6 +132,41 @@ export default function DashboardPage() {
     setError("");
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+  };
+
+  const handleAnalyze = async () => {
+    if (!ingredients.trim()) {
+      setAnalysisError("Please enter ingredients to analyze");
+      return;
+    }
+
+    setAnalyzing(true);
+    setAnalysisError("");
+    setAnalysisResult(null);
+
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ingredients }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        setAnalysisError("Something went wrong");
+        setAnalyzing(false);
+        return;
+      }
+
+      setAnalysisResult(data.text);
+      setAnalyzing(false);
+    } catch {
+      setAnalysisError("Something went wrong");
+      setAnalyzing(false);
     }
   };
 
@@ -159,7 +200,61 @@ export default function DashboardPage() {
       </div>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-3xl space-y-6">
+          {/* Ingredient Analysis Section */}
+          <div className="bg-white shadow sm:rounded-lg">
+            <div className="px-4 py-5 sm:p-6">
+              <h2 className="text-lg font-medium leading-6 text-gray-900 mb-4">
+                Ingredient Analysis
+              </h2>
+
+              {analysisError && (
+                <div className="mb-4 rounded-md bg-red-50 p-4">
+                  <p className="text-sm text-red-800">{analysisError}</p>
+                </div>
+              )}
+
+              <div className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="ingredients"
+                    className="block text-sm font-medium text-gray-700 mb-2"
+                  >
+                    Paste ingredient text
+                  </label>
+                  <textarea
+                    id="ingredients"
+                    rows={6}
+                    value={ingredients}
+                    onChange={(e) => setIngredients(e.target.value)}
+                    placeholder="Enter ingredients here..."
+                    className="block w-full rounded-md border-0 px-3 py-2 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-blue-600 sm:text-sm sm:leading-6"
+                  />
+                </div>
+
+                <button
+                  onClick={handleAnalyze}
+                  disabled={!ingredients.trim() || analyzing}
+                  className="w-full rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {analyzing ? "Analyzing..." : "Analyze"}
+                </button>
+
+                {analysisResult && (
+                  <div className="mt-6 rounded-lg bg-blue-50 p-4">
+                    <h3 className="text-sm font-semibold text-blue-900 mb-3">
+                      Analysis Result
+                    </h3>
+                    <div className="text-sm text-blue-800 whitespace-pre-wrap">
+                      {analysisResult}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Image Upload & Processing Section */}
           <div className="bg-white shadow sm:rounded-lg">
             <div className="px-4 py-5 sm:p-6">
               <h2 className="text-lg font-medium leading-6 text-gray-900 mb-4">
