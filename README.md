@@ -1,11 +1,11 @@
 # Image Processing App
 
-A full-stack web application built with Next.js 14 (App Router), TypeScript, Tailwind CSS, Prisma, and SQLite. Features authentication, image upload, and image processing API.
+A full-stack web application built with Next.js 14 (App Router), TypeScript, Tailwind CSS, Prisma, and MongoDB. Features authentication, image upload, and image processing API.
 
 ## Features
 
 - **Authentication**: Email/password signup and login with JWT-based sessions
-- **Database**: SQLite with Prisma ORM
+- **Database**: MongoDB with Prisma ORM
 - **Image Upload**: Upload and preview images from the dashboard
 - **Image Processing API**: Dummy API endpoint that returns processing results
 - **Protected Routes**: Middleware-based route protection
@@ -16,7 +16,7 @@ A full-stack web application built with Next.js 14 (App Router), TypeScript, Tai
 - **Framework**: Next.js 14 (App Router)
 - **Language**: TypeScript
 - **Styling**: Tailwind CSS
-- **Database**: SQLite
+- **Database**: MongoDB
 - **ORM**: Prisma
 - **Authentication**: JWT with httpOnly cookies
 - **Password Hashing**: bcryptjs
@@ -34,8 +34,10 @@ npm install
 Create a `.env` file in the root directory:
 
 ```env
-# Database
-DATABASE_URL="file:./dev.db"
+# Database - MongoDB Connection String
+# For local MongoDB: mongodb://localhost:27017/encode
+# For MongoDB Atlas: mongodb+srv://username:password@cluster.mongodb.net/database?retryWrites=true&w=majority
+DATABASE_URL="mongodb://localhost:27017/encode"
 
 # JWT Secret (generate a random string for production)
 JWT_SECRET="your-super-secret-jwt-key-change-this-in-production"
@@ -49,17 +51,30 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ### 3. Database Setup
 
-Generate Prisma Client and run migrations:
+**Prerequisites**: Make sure MongoDB is installed and running on your system, or use MongoDB Atlas (cloud).
+
+**For Local MongoDB**:
+
+- Install MongoDB: https://www.mongodb.com/try/download/community
+- Start MongoDB service: `mongod` (or use your system's service manager)
+
+**For MongoDB Atlas** (Cloud):
+
+- Sign up at https://www.mongodb.com/cloud/atlas
+- Create a cluster and get your connection string
+- Update `DATABASE_URL` in `.env` with your Atlas connection string
+
+Generate Prisma Client and push schema to database:
 
 ```bash
 # Generate Prisma Client
 npm run prisma:generate
 
-# Run database migrations
-npm run prisma:migrate
+# Push schema to MongoDB (creates collections)
+npm run prisma:push
 ```
 
-This will create the SQLite database file (`dev.db`) and set up the User table.
+This will create the `users` collection in your MongoDB database.
 
 ### 4. Run Development Server
 
@@ -119,10 +134,12 @@ encode/
 
 ```prisma
 model User {
-  id        String   @id @default(cuid())
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
   email     String   @unique
   password  String
   createdAt DateTime @default(now())
+
+  @@map("users")
 }
 ```
 
@@ -142,8 +159,8 @@ model User {
 # Generate Prisma Client
 npm run prisma:generate
 
-# Run migrations
-npm run prisma:migrate
+# Push schema changes to MongoDB (MongoDB doesn't use migrations)
+npm run prisma:push
 
 # Open Prisma Studio (database GUI)
 npm run prisma:studio
