@@ -28,6 +28,13 @@ export default function DashboardPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState("");
+  
+  // Voice input/output state
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [speechRecognitionSupported, setSpeechRecognitionSupported] = useState(false);
+  const recognitionRef = useRef<any>(null);
+  const synthesisRef = useRef<SpeechSynthesis | null>(null);
 
   useEffect(() => {
     const supabase = createClient();
@@ -54,6 +61,61 @@ export default function DashboardPage() {
 
     return () => subscription.unsubscribe();
   }, [router]);
+
+  // Check browser support for speech APIs
+  useEffect(() => {
+    // Check SpeechRecognition support
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      setSpeechRecognitionSupported(true);
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = "en-US";
+      
+      recognition.onresult = (event: any) => {
+        const transcript = event.results[0][0].transcript;
+        setIngredients((prev) => prev + (prev ? " " : "") + transcript);
+        setListening(false);
+      };
+      
+      recognition.onerror = (event: any) => {
+        console.error("Speech recognition error:", event.error);
+        setListening(false);
+      };
+      
+      recognition.onend = () => {
+        setListening(false);
+      };
+      
+      recognitionRef.current = recognition;
+    }
+
+    // Store SpeechSynthesis reference and load voices
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      synthesisRef.current = window.speechSynthesis;
+      // Load voices if not already loaded
+      if (window.speechSynthesis.getVoices().length === 0) {
+        window.speechSynthesis.addEventListener("voiceschanged", () => {
+          // Voices loaded
+        });
+      }
+    }
+
+    // Cleanup on unmount
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (e) {
+          // Ignore errors on cleanup
+        }
+      }
+      if (synthesisRef.current) {
+        synthesisRef.current.cancel();
+      }
+    };
+  }, []);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -135,6 +197,72 @@ export default function DashboardPage() {
     }
   };
 
+  const handleStartListening = () => {
+    if (recognitionRef.current && !listening) {
+      try {
+        recognitionRef.current.start();
+        setListening(true);
+      } catch (error) {
+        console.error("Failed to start recognition:", error);
+        setListening(false);
+      }
+    }
+  };
+
+  const handleStopListening = () => {
+    if (recognitionRef.current && listening) {
+      try {
+        recognitionRef.current.stop();
+        setListening(false);
+      } catch (error) {
+        console.error("Failed to stop recognition:", error);
+        setListening(false);
+      }
+    }
+  };
+
+  const speakText = (text: string) => {
+    if (!synthesisRef.current) return;
+
+    // Cancel any ongoing speech
+    synthesisRef.current.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+
+    // Try to find en-US voice (voices may need to be loaded)
+    const voices = synthesisRef.current.getVoices();
+    if (voices.length > 0) {
+      const enUSVoice = voices.find(
+        (voice) => voice.lang.startsWith("en-US") || voice.lang.startsWith("en")
+      );
+      if (enUSVoice) {
+        utterance.voice = enUSVoice;
+      }
+    }
+
+    utterance.onstart = () => {
+      setSpeaking(true);
+    };
+
+    utterance.onend = () => {
+      setSpeaking(false);
+    };
+
+    utterance.onerror = () => {
+      setSpeaking(false);
+    };
+
+    synthesisRef.current.speak(utterance);
+  };
+
+  const handleStopSpeaking = () => {
+    if (synthesisRef.current) {
+      synthesisRef.current.cancel();
+      setSpeaking(false);
+    }
+  };
+
   const handleAnalyze = async () => {
     if (!ingredients.trim()) {
       setAnalysisError("Please enter ingredients to analyze");
@@ -164,6 +292,11 @@ export default function DashboardPage() {
 
       setAnalysisResult(data.text);
       setAnalyzing(false);
+
+      // Speak the response
+      if (data.text && synthesisRef.current) {
+        speakText(data.text);
+      }
     } catch {
       setAnalysisError("Something went wrong");
       setAnalyzing(false);
@@ -216,12 +349,31 @@ export default function DashboardPage() {
 
               <div className="space-y-4">
                 <div>
-                  <label
-                    htmlFor="ingredients"
-                    className="block text-sm font-medium text-gray-700 mb-2"
-                  >
-                    Paste ingredient text
-                  </label>
+                  <div className="flex items-center justify-between mb-2">
+                    <label
+                      htmlFor="ingredients"
+                      className="block text-sm font-medium text-gray-700"
+                    >
+                      Paste ingredient text
+                    </label>
+                    {speechRecognitionSupported && (
+                      <button
+                        type="button"
+                        onClick={listening ? handleStopListening : handleStartListening}
+                        className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                          listening
+                            ? "bg-red-100 text-red-700 hover:bg-red-200 animate-pulse"
+                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                        }`}
+                      >
+                        <span>🎙</span>
+                        {listening ? "Stop" : "Record"}
+                      </button>
+                    )}
+                  </div>
+                  {listening && (
+                    <p className="mb-2 text-xs text-gray-500">Listening...</p>
+                  )}
                   <textarea
                     id="ingredients"
                     rows={6}
@@ -234,11 +386,25 @@ export default function DashboardPage() {
 
                 <button
                   onClick={handleAnalyze}
-                  disabled={!ingredients.trim() || analyzing}
+                  disabled={!ingredients.trim() || analyzing || listening}
                   className="w-full rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {analyzing ? "Analyzing..." : "Analyze"}
                 </button>
+
+                {speaking && (
+                  <div className="mt-4 rounded-md bg-purple-50 p-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs text-gray-500">Speaking...</p>
+                      <button
+                        onClick={handleStopSpeaking}
+                        className="rounded-md bg-red-100 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {analysisResult && (
                   <div className="mt-6 rounded-lg bg-blue-50 p-4">
