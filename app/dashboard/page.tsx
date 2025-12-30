@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import type { User } from "@supabase/supabase-js";
+import { AIState } from "@/types/aiState";
+import Copilot from "@/components/Copilot";
 
 interface ProcessResult {
   labels: string[];
@@ -35,11 +37,12 @@ export default function DashboardPage() {
   const [speaking, setSpeaking] = useState(false);
   const [speechRecognitionSupported, setSpeechRecognitionSupported] =
     useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
   const synthesisRef = useRef<SpeechSynthesis | null>(null);
 
-  // Character mode state
-  const [mode, setMode] = useState<"idle" | "thinking" | "speaking">("idle");
+  // AI State - Single Source of Truth
+  const [aiState, setAiState] = useState<AIState>("idle");
 
   useEffect(() => {
     const supabase = createClient();
@@ -67,39 +70,125 @@ export default function DashboardPage() {
     return () => subscription.unsubscribe();
   }, [router]);
 
+  // Auto-reset: After speaking, return to idle (feels human)
+  // This is a fallback in case audio.onended doesn't fire
+  useEffect(() => {
+    if (aiState === "speaking") {
+      const timer = setTimeout(() => {
+        // Only reset if still speaking (audio.onended should handle it, but this is a safety net)
+        if (aiState === "speaking") {
+          setAiState("idle");
+        }
+      }, 10000); // Fallback: Reset to idle after 10 seconds if audio doesn't end properly
+      return () => clearTimeout(timer);
+    }
+  }, [aiState]);
+
+  // State transition: When user types, show listening state
+  useEffect(() => {
+    if (ingredients.trim() && !analyzing && !listening) {
+      // Only set to listening if user is actively typing
+      const timer = setTimeout(() => {
+        if (ingredients.trim() && !analyzing) {
+          setAiState("listening");
+        }
+      }, 500); // Debounce: wait 500ms after typing stops
+      return () => clearTimeout(timer);
+    } else if (!ingredients.trim() && aiState === "listening" && !analyzing) {
+      setAiState("idle");
+    }
+  }, [ingredients, analyzing, listening]);
+
   // Check browser support for speech APIs
   useEffect(() => {
+    if (typeof window === "undefined") return;
+
     // Check SpeechRecognition support
     const SpeechRecognition =
       (window as any).SpeechRecognition ||
       (window as any).webkitSpeechRecognition;
+
     if (SpeechRecognition) {
-      setSpeechRecognitionSupported(true);
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = "en-US";
+      try {
+        setSpeechRecognitionSupported(true);
+        const recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.lang = "en-US";
+        recognition.maxAlternatives = 1;
 
-      recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setIngredients((prev) => prev + (prev ? " " : "") + transcript);
-        setListening(false);
-      };
+        recognition.onresult = (event: any) => {
+          try {
+            const transcript = event.results[0][0].transcript;
+            setIngredients((prev) => prev + (prev ? " " : "") + transcript);
+            setListening(false);
+            setAiState("idle");
+            setMicError(null);
+          } catch (error) {
+            console.error("Error processing recognition result:", error);
+            setMicError("Failed to process speech. Please try again.");
+            setListening(false);
+            setAiState("idle");
+          }
+        };
 
-      recognition.onerror = (event: any) => {
-        console.error("Speech recognition error:", event.error);
-        setListening(false);
-      };
+        recognition.onerror = (event: any) => {
+          console.error("Speech recognition error:", event.error);
+          setListening(false);
+          setAiState("idle");
 
-      recognition.onend = () => {
-        setListening(false);
-      };
+          // Provide user-friendly error messages
+          let errorMessage = "Speech recognition error occurred.";
+          switch (event.error) {
+            case "no-speech":
+              errorMessage = "No speech detected. Please try again.";
+              break;
+            case "audio-capture":
+              errorMessage = "Microphone not found or not accessible. Please check your microphone permissions.";
+              break;
+            case "not-allowed":
+              errorMessage = "Microphone permission denied. Please allow microphone access in your browser settings.";
+              break;
+            case "network":
+              errorMessage = "Network error. Please check your internet connection.";
+              break;
+            case "aborted":
+              errorMessage = "Speech recognition was aborted.";
+              break;
+            case "service-not-allowed":
+              errorMessage = "Speech recognition service not allowed. Please check your browser settings.";
+              break;
+            default:
+              errorMessage = `Speech recognition error: ${event.error}. Please try again.`;
+          }
+          setMicError(errorMessage);
+        };
 
-      recognitionRef.current = recognition;
+        recognition.onstart = () => {
+          setMicError(null);
+          setListening(true);
+          setAiState("listening");
+        };
+
+        recognition.onend = () => {
+          setListening(false);
+          // Always return to idle after listening ends
+          setAiState("idle");
+        };
+
+        recognitionRef.current = recognition;
+      } catch (error) {
+        console.error("Failed to initialize SpeechRecognition:", error);
+        setSpeechRecognitionSupported(false);
+        setMicError("Failed to initialize speech recognition. Your browser may not support this feature.");
+      }
+    } else {
+      setSpeechRecognitionSupported(false);
+      setMicError("Speech recognition is not supported in your browser. Please use Chrome, Edge, or Safari.");
     }
 
     // Store SpeechSynthesis reference and load voices
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    if ("speechSynthesis" in window) {
       synthesisRef.current = window.speechSynthesis;
       // Load voices if not already loaded
       if (window.speechSynthesis.getVoices().length === 0) {
@@ -114,6 +203,7 @@ export default function DashboardPage() {
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
+          recognitionRef.current.abort();
         } catch (e) {
           // Ignore errors on cleanup
         }
@@ -204,15 +294,60 @@ export default function DashboardPage() {
     }
   };
 
-  const handleStartListening = () => {
-    if (recognitionRef.current && !listening) {
+  const handleStartListening = async () => {
+    if (!recognitionRef.current) {
+      setMicError("Speech recognition not initialized. Please refresh the page.");
+      return;
+    }
+
+    if (listening) {
+      // Already listening, stop first
+      handleStopListening();
+      return;
+    }
+
+    // Request microphone permission first
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Permission granted, stop the stream and start recognition
+      stream.getTracks().forEach(track => track.stop());
+      
       try {
         recognitionRef.current.start();
-        setListening(true);
-      } catch (error) {
+        setMicError(null);
+        // State transition: User starts voice input → Listening
+        setAiState("listening");
+      } catch (error: any) {
         console.error("Failed to start recognition:", error);
+        let errorMessage = "Failed to start speech recognition.";
+        
+        if (error.name === "InvalidStateError") {
+          errorMessage = "Speech recognition is already running. Please wait.";
+        } else if (error.message) {
+          errorMessage = error.message;
+        }
+        
+        setMicError(errorMessage);
         setListening(false);
+        setAiState("idle");
       }
+    } catch (error: any) {
+      console.error("Microphone permission denied:", error);
+      let errorMessage = "Microphone access denied.";
+      
+      if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") {
+        errorMessage = "Microphone permission denied. Please allow microphone access in your browser settings and try again.";
+      } else if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+        errorMessage = "No microphone found. Please connect a microphone and try again.";
+      } else if (error.name === "NotReadableError" || error.name === "TrackStartError") {
+        errorMessage = "Microphone is being used by another application. Please close other apps using the microphone.";
+      } else if (error.message) {
+        errorMessage = error.message;
+      }
+      
+      setMicError(errorMessage);
+      setListening(false);
+      setAiState("idle");
     }
   };
 
@@ -220,10 +355,23 @@ export default function DashboardPage() {
     if (recognitionRef.current && listening) {
       try {
         recognitionRef.current.stop();
+        recognitionRef.current.abort();
         setListening(false);
+        // Always return to idle after stopping listening
+        setAiState("idle");
+        setMicError(null);
       } catch (error) {
         console.error("Failed to stop recognition:", error);
         setListening(false);
+        setAiState("idle");
+        // Try to abort if stop fails
+        try {
+          if (recognitionRef.current) {
+            recognitionRef.current.abort();
+          }
+        } catch (e) {
+          // Ignore abort errors
+        }
       }
     }
   };
@@ -231,38 +379,211 @@ export default function DashboardPage() {
   const shortenForSpeech = (text: string) =>
     text.split("\n").slice(0, 5).join(". ");
 
+  // Fallback: Use browser's built-in speech synthesis
+  const speakWithBrowserTTS = (text: string) => {
+    if (!("speechSynthesis" in window)) {
+      setAnalysisError("Your browser doesn't support speech synthesis. Please use Chrome, Edge, or Safari.");
+      setAiState("idle");
+      return;
+    }
+
+    setAiState("speaking");
+
+    // Cancel any ongoing speech
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    
+    // Configure voice settings
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
+    
+    // Try to use a natural-sounding voice
+    const voices = window.speechSynthesis.getVoices();
+    const preferredVoice = 
+      voices.find((voice) => 
+        (voice.name.includes("Natural") || voice.name.includes("Neural")) &&
+        voice.lang.startsWith("en")
+      ) ||
+      voices.find((voice) => 
+        voice.lang.startsWith("en") && voice.localService
+      ) ||
+      voices.find((voice) => voice.lang.startsWith("en"));
+    
+    if (preferredVoice) {
+      utterance.voice = preferredVoice;
+    }
+
+    // Event handlers
+    utterance.onend = () => {
+      setAiState("idle");
+    };
+
+    utterance.onerror = (event) => {
+      console.error("Browser TTS error:", event);
+      setAnalysisError("Failed to speak text. Please try again.");
+      setAiState("idle");
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
+
   const speakText = async (text: string) => {
-    setMode("speaking");
+    setAiState("speaking");
 
-    const res = await fetch("/api/speak", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
+    try {
+      const res = await fetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
 
-    const audioBlob = await res.blob();
-    const audioUrl = URL.createObjectURL(audioBlob);
+      // Check if response is OK
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: "Unknown error" }));
+        console.error("Speak API error:", errorData);
+        
+        // If it's a permission error, fall back to browser TTS
+        if (errorData.useBrowserTTS) {
+          console.log("Falling back to browser speech synthesis");
+          speakWithBrowserTTS(text);
+          return;
+        }
+        
+        // Show user-friendly error message for other errors
+        setAnalysisError(
+          errorData.error || 
+          (res.status === 401 
+            ? "Text-to-speech API key not configured. Please add ELEVENLABS_API_KEY to .env.local"
+            : "Failed to generate speech. Please try again.")
+        );
+        setAiState("idle");
+        return;
+      }
 
-    const audio = new Audio(audioUrl);
-    audio.onended = () => setMode("idle");
-    audio.play();
+      // Check if response is actually audio
+      const contentType = res.headers.get("content-type");
+      if (!contentType || !contentType.includes("audio")) {
+        const errorText = await res.text();
+        console.error("Unexpected response type:", contentType, errorText);
+        setAnalysisError("Invalid audio response. Please check your API configuration.");
+        setAiState("idle");
+        return;
+      }
+
+      const audioBlob = await res.blob();
+      
+      // Validate blob is not empty
+      if (audioBlob.size === 0) {
+        console.error("Empty audio blob received");
+        setAnalysisError("Empty audio response. Please try again.");
+        setAiState("idle");
+        return;
+      }
+
+      const audioUrl = URL.createObjectURL(audioBlob);
+      const audio = new Audio(audioUrl);
+      
+      // Set audio properties for better compatibility
+      audio.preload = "auto";
+      
+      // Wait for audio to be ready before playing
+      audio.addEventListener("canplaythrough", () => {
+        console.log("Audio ready to play");
+      });
+      
+      // Return to idle when audio finishes playing
+      audio.onended = () => {
+        console.log("Audio playback finished");
+        setAiState("idle");
+        URL.revokeObjectURL(audioUrl); // Clean up
+      };
+      
+      // Handle audio playback errors with detailed logging
+      audio.onerror = (e) => {
+        const error = audio.error;
+        console.error("Audio playback error:", {
+          error,
+          code: error?.code,
+          message: error?.message,
+          networkState: audio.networkState,
+          readyState: audio.readyState,
+        });
+        
+        let errorMessage = "Failed to play audio.";
+        if (error) {
+          // MediaError codes: 1=ABORTED, 2=NETWORK, 3=DECODE, 4=SRC_NOT_SUPPORTED
+          switch (error.code) {
+            case 1: // MEDIA_ERR_ABORTED
+              errorMessage = "Audio playback was aborted.";
+              break;
+            case 2: // MEDIA_ERR_NETWORK
+              errorMessage = "Network error while loading audio.";
+              break;
+            case 3: // MEDIA_ERR_DECODE
+              errorMessage = "Audio format not supported or corrupted. The API may have returned invalid audio data. Please check your ElevenLabs API key.";
+              break;
+            case 4: // MEDIA_ERR_SRC_NOT_SUPPORTED
+              errorMessage = "Audio format not supported by your browser. The API may have returned an invalid format. Please check your ElevenLabs API configuration.";
+              break;
+            default:
+              errorMessage = `Audio playback error (code ${error.code}): ${error.message || "Unknown error"}. Please check your ElevenLabs API key in .env.local`;
+          }
+        }
+        
+        setAnalysisError(errorMessage);
+        setAiState("idle");
+        URL.revokeObjectURL(audioUrl); // Clean up
+      };
+      
+      // Try to play audio
+      try {
+        console.log("Attempting to play audio, blob size:", audioBlob.size, "type:", audioBlob.type);
+        await audio.play();
+        console.log("Audio playback started successfully");
+      } catch (playError: any) {
+        console.error("Error playing audio:", playError);
+        let errorMessage = "Failed to play audio. Please try again.";
+        
+        if (playError.name === "NotAllowedError") {
+          errorMessage = "Audio playback blocked by browser. Please click to interact with the page first, then try again.";
+        } else if (playError.name === "NotSupportedError") {
+          errorMessage = "Audio format not supported. The API may have returned an invalid audio format. Please check your ElevenLabs API key and configuration.";
+        } else if (playError.message) {
+          errorMessage = `Audio playback error: ${playError.message}`;
+        }
+        
+        setAnalysisError(errorMessage);
+        setAiState("idle");
+        URL.revokeObjectURL(audioUrl); // Clean up
+      }
+    } catch (error: any) {
+      console.error("Error in speakText:", error);
+      setAnalysisError("Failed to generate speech. Please check your internet connection and try again.");
+      setAiState("idle");
+    }
   };
 
   const handleStopSpeaking = () => {
     if (synthesisRef.current) {
       synthesisRef.current.cancel();
       setSpeaking(false);
-      setMode("idle");
+      setAiState("idle");
     }
   };
 
   const handleAnalyze = async () => {
     if (!ingredients.trim()) {
       setAnalysisError("Please enter ingredients to analyze");
+      setAiState("warning");
+      // Auto-reset warning after 3 seconds
+      setTimeout(() => setAiState("idle"), 3000);
       return;
     }
 
-    setMode("thinking");
+    // State transition: User submitted → Thinking
+    setAiState("thinking");
     setAnalyzing(true);
     setAnalysisError("");
     setAnalysisResult(null);
@@ -279,25 +600,44 @@ export default function DashboardPage() {
       const data = await response.json();
 
       if (!response.ok) {
-        setAnalysisError("Something went wrong");
+        setAnalysisError("Something went wrong. Please try again.");
         setAnalyzing(false);
-        setMode("idle");
+        setAiState("warning");
+        // Auto-reset warning after 5 seconds
+        setTimeout(() => setAiState("idle"), 5000);
         return;
       }
 
       setAnalysisResult(data.text);
       setAnalyzing(false);
 
-      // Speak the response
-      if (data.text && synthesisRef.current) {
-        speakText(data.text);
+      // State transition: Check confidence/uncertainty
+      // If uncertain or low confidence → unsure state
+      if (data.isUncertain || (data.confidence && data.confidence < 0.7)) {
+        setAiState("unsure");
+        // Still speak the response, but show unsure state
+        if (data.text) {
+          speakText(data.text);
+        } else {
+          setAiState("idle");
+        }
       } else {
-        setMode("idle");
+        // Normal response → Speaking
+        if (data.text) {
+          speakText(data.text);
+          // Note: speakText will handle returning to idle when audio finishes
+        } else {
+          // No text to speak, return to idle immediately
+          setAiState("idle");
+        }
       }
-    } catch {
-      setAnalysisError("Something went wrong");
+    } catch (error) {
+      console.error("Analysis error:", error);
+      setAnalysisError("Something went wrong. Please try again.");
       setAnalyzing(false);
-      setMode("idle");
+      setAiState("warning");
+      // Auto-reset warning after 5 seconds
+      setTimeout(() => setAiState("idle"), 5000);
     }
   };
 
@@ -330,31 +670,33 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Character Image */}
+      {/* AI Copilot Character */}
       <div className="flex flex-col items-center justify-center py-8">
-        <div
-          className={`relative rounded-full ${
-            mode === "idle"
-              ? "animate-float"
-              : mode === "speaking"
-              ? "animate-pulse-glow"
-              : ""
-          }`}
-        >
-          <Image
-            src="/character/assistant.png"
-            alt="Assistant"
-            width={200}
-            height={200}
-            className="object-contain"
-            priority
-          />
-        </div>
-        {mode === "thinking" && (
-          <p className="mt-2 text-xs text-gray-500">Thinking...</p>
+        <Copilot state={aiState} className="mt-6" />
+        {aiState === "thinking" && (
+          <p className="mt-4 text-sm text-gray-500 font-medium animate-pulse">
+            Thinking...
+          </p>
         )}
-        {mode === "speaking" && (
-          <p className="mt-2 text-xs text-gray-500">Speaking...</p>
+        {aiState === "speaking" && (
+          <p className="mt-4 text-sm text-gray-500 font-medium">
+            Speaking...
+          </p>
+        )}
+        {aiState === "listening" && (
+          <p className="mt-4 text-sm text-blue-600 font-medium animate-pulse">
+            Listening...
+          </p>
+        )}
+        {aiState === "warning" && (
+          <p className="mt-4 text-sm text-red-600 font-medium animate-pulse">
+            ⚠️ Something went wrong
+          </p>
+        )}
+        {aiState === "unsure" && (
+          <p className="mt-4 text-sm text-yellow-600 font-medium animate-pulse">
+            🤔 Not quite sure about this one...
+          </p>
         )}
       </div>
 
@@ -383,20 +725,37 @@ export default function DashboardPage() {
                       Paste ingredient text
                     </label>
                     {speechRecognitionSupported && (
-                      <button
-                        type="button"
-                        onClick={
-                          listening ? handleStopListening : handleStartListening
-                        }
-                        className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                          listening
-                            ? "bg-red-100 text-red-700 hover:bg-red-200 animate-pulse"
-                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                        }`}
-                      >
-                        <span>🎙</span>
-                        {listening ? "Stop" : "Record"}
-                      </button>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          onClick={
+                            listening ? handleStopListening : handleStartListening
+                          }
+                          className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                            listening
+                              ? "bg-red-100 text-red-700 hover:bg-red-200 animate-pulse"
+                              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          }`}
+                        >
+                          <span>🎙</span>
+                          {listening ? "Stop" : "Record"}
+                        </button>
+                        {micError && (
+                          <div className="rounded-md bg-red-50 border border-red-200 p-2 animate-slide-in">
+                            <div className="flex items-start gap-2">
+                              <svg className="w-4 h-4 text-red-600 mt-0.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                              </svg>
+                              <p className="text-xs text-red-800">{micError}</p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {!speechRecognitionSupported && (
+                      <div className="text-xs text-gray-500 italic">
+                        Voice input not supported in this browser
+                      </div>
                     )}
                   </div>
                   {listening && (

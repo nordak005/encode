@@ -49,12 +49,44 @@ Explain:
 
 Here are the ingredients to analyze:
 
-{{ingredients}}
+${ingredients}
 
 `;
 
   const result = await model.generateContent(prompt);
   const text = result.response.text();
 
-  return NextResponse.json({ text });
+  // Detect uncertainty indicators in the response
+  const uncertaintyKeywords = [
+    "uncertain",
+    "unclear",
+    "not sure",
+    "might",
+    "possibly",
+    "perhaps",
+    "maybe",
+    "could be",
+    "unclear",
+    "unknown",
+    "hard to tell",
+    "difficult to determine",
+    "not certain",
+    "ambiguous",
+  ];
+
+  const lowerText = text.toLowerCase();
+  const uncertaintyCount = uncertaintyKeywords.filter((keyword) =>
+    lowerText.includes(keyword)
+  ).length;
+
+  // Calculate confidence based on uncertainty indicators
+  // More uncertainty keywords = lower confidence
+  const confidence = Math.max(0, 1 - uncertaintyCount * 0.15);
+  const isUncertain = confidence < 0.7 || uncertaintyCount >= 3;
+
+  return NextResponse.json({
+    text,
+    confidence,
+    isUncertain,
+  });
 }
