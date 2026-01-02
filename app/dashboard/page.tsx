@@ -84,6 +84,26 @@ export default function DashboardPage() {
     }
   }, [aiState]);
 
+  // Auto-reset: After laughing, return to idle after a few seconds
+  useEffect(() => {
+    if (aiState === "laugh") {
+      const timer = setTimeout(() => {
+        if (aiState === "laugh") {
+          setAiState("idle");
+        }
+      }, 3000); // Return to idle after 3 seconds of laughing
+      return () => clearTimeout(timer);
+    }
+  }, [aiState]);
+
+  // Handle copilot click/touch to trigger laugh
+  const handleCopilotClick = () => {
+    // Only allow laugh if not in critical states (speaking, thinking, listening)
+    if (aiState !== "speaking" && aiState !== "thinking" && aiState !== "listening") {
+      setAiState("laugh");
+    }
+  };
+
   // State transition: When user types, show listening state
   useEffect(() => {
     if (ingredients.trim() && !analyzing && !listening) {
@@ -122,7 +142,7 @@ export default function DashboardPage() {
             const transcript = event.results[0][0].transcript;
             setIngredients((prev) => prev + (prev ? " " : "") + transcript);
             setListening(false);
-            setAiState("idle");
+            // Don't set to idle here - let handleAnalyze transition to thinking → speaking
             setMicError(null);
           } catch (error) {
             console.error("Error processing recognition result:", error);
@@ -172,8 +192,8 @@ export default function DashboardPage() {
 
         recognition.onend = () => {
           setListening(false);
-          // Always return to idle after listening ends
-          setAiState("idle");
+          // Don't set to idle here - keep current state (listening or thinking)
+          // The state will transition to thinking → speaking when handleAnalyze is called
         };
 
         recognitionRef.current = recognition;
@@ -455,7 +475,7 @@ export default function DashboardPage() {
         setAnalysisError(
           errorData.error || 
           (res.status === 401 
-            ? "Text-to-speech API key not configured. Please add ELEVENLABS_API_KEY to .env.local"
+            ? "Text-to-speech API key not configured. Please add AZURE_TTS_KEY and AZURE_TTS_REGION to .env.local"
             : "Failed to generate speech. Please try again.")
         );
         setAiState("idle");
@@ -488,16 +508,55 @@ export default function DashboardPage() {
       // Set audio properties for better compatibility
       audio.preload = "auto";
       
-      // Wait for audio to be ready before playing
+      // Track if audio is truly finished
+      let isAudioFinished = false;
+      
+      // Ensure state is "speaking" when audio is ready
       audio.addEventListener("canplaythrough", () => {
-        console.log("Audio ready to play");
+        console.log("Audio ready to play, duration:", audio.duration);
+        if (!isAudioFinished) {
+          setAiState("speaking");
+        }
       });
       
-      // Return to idle when audio finishes playing
+      // Ensure state stays "speaking" while playing
+      audio.addEventListener("play", () => {
+        console.log("Audio playback started/resumed");
+        if (!isAudioFinished) {
+          setAiState("speaking");
+        }
+      });
+      
+      // Handle pause events - IGNORE pause events, only listen to 'ended'
+      // Audio might pause naturally during speech (paragraph breaks, etc.)
+      // but we should only change state when it truly ends
+      audio.addEventListener("pause", () => {
+        console.log("Audio paused (ignoring - keeping speaking state), currentTime:", audio.currentTime, "duration:", audio.duration);
+        // Don't change state on pause - only on 'ended' event
+        // Keep speaking state during natural pauses
+        if (!isAudioFinished && !audio.ended) {
+          setAiState("speaking");
+        }
+      });
+      
+      // Monitor time updates - only for logging, don't change state here
+      audio.addEventListener("timeupdate", () => {
+        // Just for debugging - don't change state based on timeupdate
+        if (audio.duration && audio.currentTime > 0) {
+          const progress = (audio.currentTime / audio.duration) * 100;
+          if (progress > 95 && !isAudioFinished) {
+            console.log("Audio near end:", progress.toFixed(1) + "%");
+          }
+        }
+      });
+      
+      // Return to idle ONLY when audio truly finishes playing (ended event)
+      // This is the ONLY place we should change from speaking to idle
       audio.onended = () => {
-        console.log("Audio playback finished");
+        console.log("Audio playback finished (onended event) - transitioning to idle");
+        isAudioFinished = true;
         setAiState("idle");
-        URL.revokeObjectURL(audioUrl); // Clean up
+        URL.revokeObjectURL(audioUrl);
       };
       
       // Handle audio playback errors with detailed logging
@@ -522,13 +581,13 @@ export default function DashboardPage() {
               errorMessage = "Network error while loading audio.";
               break;
             case 3: // MEDIA_ERR_DECODE
-              errorMessage = "Audio format not supported or corrupted. The API may have returned invalid audio data. Please check your ElevenLabs API key.";
+              errorMessage = "Audio format not supported or corrupted. The API may have returned invalid audio data. Please check your Azure TTS configuration.";
               break;
             case 4: // MEDIA_ERR_SRC_NOT_SUPPORTED
-              errorMessage = "Audio format not supported by your browser. The API may have returned an invalid format. Please check your ElevenLabs API configuration.";
+              errorMessage = "Audio format not supported by your browser. The API may have returned an invalid format. Please check your Azure TTS configuration.";
               break;
             default:
-              errorMessage = `Audio playback error (code ${error.code}): ${error.message || "Unknown error"}. Please check your ElevenLabs API key in .env.local`;
+              errorMessage = `Audio playback error (code ${error.code}): ${error.message || "Unknown error"}. Please check your Azure TTS configuration in .env.local`;
           }
         }
         
@@ -549,7 +608,7 @@ export default function DashboardPage() {
         if (playError.name === "NotAllowedError") {
           errorMessage = "Audio playback blocked by browser. Please click to interact with the page first, then try again.";
         } else if (playError.name === "NotSupportedError") {
-          errorMessage = "Audio format not supported. The API may have returned an invalid audio format. Please check your ElevenLabs API key and configuration.";
+          errorMessage = "Audio format not supported. The API may have returned an invalid audio format. Please check your Azure TTS configuration.";
         } else if (playError.message) {
           errorMessage = `Audio playback error: ${playError.message}`;
         }
@@ -617,15 +676,17 @@ export default function DashboardPage() {
         setAiState("unsure");
         // Still speak the response, but show unsure state
         if (data.text) {
+          // speakText will transition from unsure to speaking
           speakText(data.text);
         } else {
           setAiState("idle");
         }
       } else {
-        // Normal response → Speaking
+        // Normal response → Transition to Speaking
+        // speakText will set state to "speaking" and keep it until audio ends
         if (data.text) {
           speakText(data.text);
-          // Note: speakText will handle returning to idle when audio finishes
+          // Note: speakText sets state to "speaking" at the start and keeps it until audio.onended
         } else {
           // No text to speak, return to idle immediately
           setAiState("idle");
@@ -652,8 +713,13 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="bg-white shadow">
+    <div 
+      className="min-h-screen bg-cover bg-center bg-fixed bg-no-repeat"
+      style={{
+        backgroundImage: "url('/background.jpg')",
+      }}
+    >
+      <div className="bg-white/90 backdrop-blur-sm shadow">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex h-16 items-center justify-between">
             <h1 className="text-xl font-semibold text-gray-900">Dashboard</h1>
@@ -671,8 +737,8 @@ export default function DashboardPage() {
       </div>
 
       {/* AI Copilot Character */}
-      <div className="flex flex-col items-center justify-center py-8">
-        <Copilot state={aiState} className="mt-6" />
+      <div className="flex flex-col items-center justify-center py-8 bg-transparent">
+        <Copilot state={aiState} className="mt-6" onClick={handleCopilotClick} />
         {aiState === "thinking" && (
           <p className="mt-4 text-sm text-gray-500 font-medium animate-pulse">
             Thinking...
@@ -698,12 +764,17 @@ export default function DashboardPage() {
             🤔 Not quite sure about this one...
           </p>
         )}
+        {aiState === "laugh" && (
+          <p className="mt-4 text-sm text-purple-600 font-medium animate-pulse">
+            😄 Haha!
+          </p>
+        )}
       </div>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-3xl space-y-6">
           {/* Ingredient Analysis Section */}
-          <div className="bg-white shadow sm:rounded-lg">
+          <div className="bg-blue-100/70 backdrop-blur-sm shadow-lg sm:rounded-lg border border-blue-200/50">
             <div className="px-4 py-5 sm:p-6">
               <h2 className="text-lg font-medium leading-6 text-gray-900 mb-4">
                 Ingredient Analysis
@@ -794,11 +865,11 @@ export default function DashboardPage() {
                 )}
 
                 {analysisResult && (
-                  <div className="mt-6 rounded-lg bg-blue-50 p-4">
+                  <div className="mt-6 rounded-lg bg-blue-100/70 backdrop-blur-sm p-4 border border-blue-200/50">
                     <h3 className="text-sm font-semibold text-blue-900 mb-3">
                       Analysis Result
                     </h3>
-                    <div className="text-sm text-blue-800 whitespace-pre-wrap">
+                    <div className="text-sm text-blue-900 whitespace-pre-wrap">
                       {analysisResult}
                     </div>
                   </div>

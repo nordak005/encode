@@ -13,6 +13,7 @@ import { AIState } from "@/types/aiState";
  * - speaking.gif
  * - unsure.gif
  * - warning.gif
+ * - laugh.gif
  */
 export const copilotAnimations: Record<AIState, string> = {
   idle: "/copilot/idle.gif",
@@ -21,5 +22,6 @@ export const copilotAnimations: Record<AIState, string> = {
   speaking: "/copilot/speaking.gif",
   unsure: "/copilot/unsure.gif",
   warning: "/copilot/warning.gif",
+  laugh: "/copilot/laugh.gif",
 };
 

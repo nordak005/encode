@@ -1,17 +1,46 @@
 import { NextResponse } from "next/server";
+import * as fs from "fs";
+import * as path from "path";
+import * as os from "os";
+import * as sdk from "microsoft-cognitiveservices-speech-sdk";
 
 export async function POST(req: Request) {
+  let tempFilePath: string | null = null;
+  
   try {
     const { text } = await req.json();
 
-    // Check if API key is configured
-    const apiKey = process.env.ELEVENLABS_API_KEY;
-    if (!apiKey || apiKey === "your-elevenlabs-api-key-here" || apiKey.trim() === "") {
-      console.error("ELEVENLABS_API_KEY is not set or is placeholder");
+    // Check if API key and region are configured
+    const apiKey = process.env.AZURE_TTS_KEY;
+    const region = process.env.AZURE_TTS_REGION;
+    
+    // Debug logging (remove in production)
+    console.log("Environment check:", {
+      hasApiKey: !!apiKey,
+      apiKeyLength: apiKey?.length || 0,
+      hasRegion: !!region,
+      regionValue: region || "undefined",
+      allEnvKeys: Object.keys(process.env).filter(key => key.includes("AZURE") || key.includes("TTS"))
+    });
+    
+    if (!apiKey || apiKey.trim() === "" || !region || region.trim() === "") {
+      const missing = [];
+      if (!apiKey || apiKey.trim() === "") missing.push("AZURE_TTS_KEY");
+      if (!region || region.trim() === "") missing.push("AZURE_TTS_REGION");
+      
+      console.error("Missing environment variables:", missing);
       return NextResponse.json(
         { 
-          error: "ElevenLabs API key is not configured. Please add ELEVENLABS_API_KEY to your .env.local file and RESTART the server.",
-          hint: "After adding the key, you MUST restart the Next.js server with: npm run dev"
+          error: "Azure TTS API key or region is not configured. Please add AZURE_TTS_KEY and AZURE_TTS_REGION to your .env.local file and RESTART the server.",
+          hint: "After adding the keys, you MUST restart the Next.js server with: npm run dev",
+          missing: missing,
+          troubleshooting: [
+            "1. Make sure .env.local file exists in the project root (same folder as package.json)",
+            "2. Check for typos: AZURE_TTS_KEY and AZURE_TTS_REGION (case-sensitive)",
+            "3. Remove any quotes around the values if you added them",
+            "4. Make sure there are no spaces: AZURE_TTS_KEY=your-key (not AZURE_TTS_KEY = your-key)",
+            "5. Restart the Next.js dev server completely (stop and start again)"
+          ]
         },
         { status: 500 }
       );
@@ -25,83 +54,115 @@ export async function POST(req: Request) {
       );
     }
 
-    // Use the correct API endpoint
-    const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/ocZQ262SsZb9RIxcQBOj", {
-      method: "POST",
-      headers: {
-        "xi-api-key": apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        text: text.trim(),
-        voice_settings: {
-          stability: 0.3,
-          similarity_boost: 0.7,
-          style: 0.8,
-          use_speaker_boost: true,
+    // Create temporary file path for audio output
+    const tempDir = os.tmpdir();
+    tempFilePath = path.join(tempDir, `tts-${Date.now()}-${Math.random().toString(36).substring(7)}.wav`);
+
+    // Configure Azure Speech SDK
+    const speechConfig = sdk.SpeechConfig.fromSubscription(apiKey, region);
+    speechConfig.speechSynthesisVoiceName = "en-IN-NeerjaNeural";
+    
+    // Set output format to MP3 for better browser compatibility
+    speechConfig.speechSynthesisOutputFormat = sdk.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
+
+    const audioConfig = sdk.AudioConfig.fromAudioFileOutput(tempFilePath);
+    const synthesizer = new sdk.SpeechSynthesizer(speechConfig, audioConfig);
+
+    // Generate speech asynchronously
+    return new Promise((resolve) => {
+      synthesizer.speakTextAsync(
+        text.trim(),
+        () => {
+          try {
+            // Read the generated audio file
+            if (!fs.existsSync(tempFilePath!)) {
+              resolve(NextResponse.json(
+                { error: "Audio file was not created" },
+                { status: 500 }
+              ));
+              return;
+            }
+
+            const audioBuffer = fs.readFileSync(tempFilePath!);
+            
+            // Validate that we got actual audio data
+            if (!audioBuffer || audioBuffer.length === 0) {
+              resolve(NextResponse.json(
+                { error: "Empty audio response from Azure TTS" },
+                { status: 500 }
+              ));
+              return;
+            }
+
+            console.log("Audio generated successfully:", audioBuffer.length, "bytes");
+            
+            // Clean up temporary file
+            fs.unlinkSync(tempFilePath!);
+            tempFilePath = null;
+            
+            // Return audio as response
+            resolve(new NextResponse(audioBuffer, {
+              headers: { 
+                "Content-Type": "audio/mpeg",
+                "Content-Length": audioBuffer.length.toString(),
+              },
+            }));
+          } catch (error: any) {
+            console.error("Error reading audio file:", error);
+            resolve(NextResponse.json(
+              { 
+                error: "Failed to process audio file",
+                details: error.message || "Unknown error occurred"
+              },
+              { status: 500 }
+            ));
+          } finally {
+            synthesizer.close();
+            // Clean up temporary file if it still exists
+            if (tempFilePath && fs.existsSync(tempFilePath)) {
+              try {
+                fs.unlinkSync(tempFilePath);
+              } catch (cleanupError) {
+                console.error("Error cleaning up temp file:", cleanupError);
+              }
+            }
+          }
         },
-      }),
-    });
-
-    // Check if the response is OK
-    if (!response.ok) {
-      const errorText = await response.text();
-      let errorMessage = "Failed to generate speech";
-      
-      try {
-        const errorData = JSON.parse(errorText);
-        errorMessage = errorData.detail?.message || errorData.message || errorMessage;
-      } catch {
-        errorMessage = errorText || errorMessage;
-      }
-
-      console.error("ElevenLabs API error:", response.status, errorMessage);
-      
-      return NextResponse.json(
-        { 
-          error: errorMessage,
-          status: response.status,
-          details: response.status === 401 
-            ? "Invalid or missing API key. Please check your ELEVENLABS_API_KEY in .env.local"
-            : response.status === 429
-            ? "Rate limit exceeded. Please try again later."
-            : "ElevenLabs API error"
-        },
-        { status: response.status }
+        (err: any) => {
+          console.error("Azure TTS synthesis error:", err);
+          synthesizer.close();
+          
+          // Clean up temporary file if it exists
+          if (tempFilePath && fs.existsSync(tempFilePath)) {
+            try {
+              fs.unlinkSync(tempFilePath);
+            } catch (cleanupError) {
+              console.error("Error cleaning up temp file:", cleanupError);
+            }
+          }
+          
+          resolve(NextResponse.json(
+            { 
+              error: "Failed to generate speech",
+              details: err.message || "Azure TTS API error"
+            },
+            { status: 500 }
+          ));
+        }
       );
-    }
-
-    // Check if response is actually audio
-    const contentType = response.headers.get("content-type");
-    if (!contentType || !contentType.includes("audio")) {
-      const errorText = await response.text();
-      console.error("Unexpected response type:", contentType, errorText.substring(0, 200));
-      return NextResponse.json(
-        { error: "Invalid response from ElevenLabs API. Expected audio, got: " + contentType },
-        { status: 500 }
-      );
-    }
-
-    const audio = await response.arrayBuffer();
-
-    // Validate that we got actual audio data
-    if (!audio || audio.byteLength === 0) {
-      return NextResponse.json(
-        { error: "Empty audio response from ElevenLabs API" },
-        { status: 500 }
-      );
-    }
-
-    console.log("Audio generated successfully:", audio.byteLength, "bytes, type:", contentType);
-
-    return new NextResponse(audio, {
-      headers: { 
-        "Content-Type": contentType || "audio/mpeg",
-        "Content-Length": audio.byteLength.toString(),
-      },
     });
   } catch (error: any) {
     console.error("Speak API error:", error);
+    
+    // Clean up temporary file if it exists
+    if (tempFilePath && fs.existsSync(tempFilePath)) {
+      try {
+        fs.unlinkSync(tempFilePath);
+      } catch (cleanupError) {
+        console.error("Error cleaning up temp file:", cleanupError);
+      }
+    }
+    
     return NextResponse.json(
       { 
         error: "Internal server error",
